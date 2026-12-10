@@ -4,7 +4,7 @@ Tags: woocommerce, ai agents, bot verification, web bot auth, fraud
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.0
+Stable tag: 0.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -27,6 +27,8 @@ The real agents sign their requests. ChatGPT agent and Google agent use Web Bot 
 * Monitor or Enforce. Monitor logs everything and blocks nothing. Enforce blocks forged and replayed requests, and can block unsigned "AI agents" at checkout.
 * Counts AI crawlers such as GPTBot and ClaudeBot separately, so they are not mistaken for impostors.
 * Self-test button that proves verification works on your server, including the replay check.
+
+Try it without installing: use the Live Preview button on this page. The source is on GitHub: https://github.com/ashrafaqela-commits/agentrue
 
 Developers can call `agentrue_is_verified_agent()` to treat verified agents differently anywhere else. Filters: `agentrue_should_block`, `agentrue_pre_directory_keys`, `agentrue_tap_jwks_urls`.
 
@@ -74,6 +76,21 @@ ChatGPT agent, Google agent, agents registered with Visa's Trusted Agent Protoco
 = My checkout has a CAPTCHA. Will agents get stuck? =
 Unsigned ones will, same as now. Verified agents skip Simple Cloudflare Turnstile and Turnstile CAPTCHA for WooCommerce. For other CAPTCHA plugins, check `agentrue_is_verified_agent()` in your own code. The agent funnel shows you when a CAPTCHA is what stopped an agent.
 
+= How do I allow ChatGPT agent on my WooCommerce store? =
+Install Agentrue and leave it on Monitor. ChatGPT agent signs its requests with Web Bot Auth, and Agentrue checks that signature against OpenAI's published keys on your own server. Verified requests are labeled and can skip your Turnstile CAPTCHA, so the agent can finish checkout. If you also use Cloudflare, Akamai or another firewall, make sure it doesn't block the agent before the request reaches WordPress.
+
+= How do I know a request really comes from ChatGPT and not a bot pretending? =
+Look at the Agent traffic tab. A real ChatGPT agent request shows as Verified agent. A request that only says "ChatGPT-User" in its user agent, with no valid signature, shows as Unsigned impostor. A signature that doesn't match shows as Forged signature.
+
+= How do I add the Visa Trusted Agent Protocol to WooCommerce? =
+It's on by default. Agentrue reads the agent-browser-auth and agent-payer-auth signatures, checks them against Visa's published key set, enforces the 8 minute window and rejects reused nonces. You can turn it off under Settings.
+
+= Which of my orders came from AI agents? =
+Open WooCommerce > Orders. The Agent column shows Verified agent, Forged signature, Replayed request or Unsigned impostor for each order, and each order has a note with the details. The Agent traffic tab shows the same numbers per agent for the last 30 days.
+
+= Where is the source code? =
+On GitHub: https://github.com/ashrafaqela-commits/agentrue. Bug reports and pull requests are welcome there or in the support forum.
+
 == Screenshots ==
 
 1. Agent traffic: funnel per agent, verified, forged and replayed requests.
@@ -81,6 +98,11 @@ Unsigned ones will, same as now. Verified agents skip Simple Cloudflare Turnstil
 3. Settings: mode, trusted operators, Visa Trusted Agent Protocol and CAPTCHA.
 
 == Changelog ==
+
+= 0.2.1 =
+* More answers in the FAQ: allowing ChatGPT agent, spotting impostors, Visa Trusted Agent Protocol and finding agent orders.
+* Link to the public GitHub repository.
+* Live Preview on WordPress.org.
 
 = 0.2.0 =
 * New: Visa Trusted Agent Protocol verification (Ed25519 and RSA-PSS keys, 8 minute window, nonce check).
