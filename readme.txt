@@ -4,7 +4,7 @@ Tags: woocommerce, ai agents, bot verification, web bot auth, fraud
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.2.1
+Stable tag: 0.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,6 +29,8 @@ The real agents sign their requests. ChatGPT agent and Google agent use Web Bot 
 * Self-test button that proves verification works on your server, including the replay check.
 
 Try it without installing: use the Live Preview button on this page. The source is on GitHub: https://github.com/ashrafaqela-commits/agentrue
+
+Guides and more about the plugin: https://getagentrue.com/
 
 Developers can call `agentrue_is_verified_agent()` to treat verified agents differently anywhere else. Filters: `agentrue_should_block`, `agentrue_pre_directory_keys`, `agentrue_tap_jwks_urls`.
 
@@ -98,6 +100,10 @@ On GitHub: https://github.com/ashrafaqela-commits/agentrue. Bug reports and pull
 3. Settings: mode, trusted operators, Visa Trusted Agent Protocol and CAPTCHA.
 
 == Changelog ==
+
+= 0.2.2 =
+* Plugin website: getagentrue.com, with guides on letting AI agents shop your store.
+* Contact email for questions and Pro: ashraf@getagentrue.com.
 
 = 0.2.1 =
 * More answers in the FAQ: allowing ChatGPT agent, spotting impostors, Visa Trusted Agent Protocol and finding agent orders.

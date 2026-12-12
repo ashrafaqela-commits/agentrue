@@ -50,7 +50,7 @@ To run this repo directly, copy the folder into `wp-content/plugins/agentrue` an
 
 ## Contributing
 
-Bug reports and pull requests are welcome. You can also write to hello@getagentrue.com. If an agent operator you care about signs requests and isn't recognised, open an issue with a link to their key directory.
+Bug reports and pull requests are welcome. You can also write to ashraf@getagentrue.com. If an agent operator you care about signs requests and isn't recognised, open an issue with a link to their key directory.
 
 The WordPress.org release is the source of truth for versions. Changes land here first and get tagged when they ship.
 
