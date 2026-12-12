@@ -4,6 +4,7 @@ Free WooCommerce plugin that checks whether an AI shopping agent is real.
 
 Anyone can set their user agent to "ChatGPT-User". The real agents (ChatGPT agent, Google's agent, and agents registered with Visa) sign their requests. Agentrue checks those signatures on your own server, labels every order as verified, forged or a normal customer, and lets verified agents get past your CAPTCHA while fakes still hit it.
 
+- Website: https://getagentrue.com
 - WordPress.org: https://wordpress.org/plugins/agentrue/
 - Try it without installing: [Live Preview](https://playground.wordpress.net/?blueprint-url=https://wordpress.org/plugins/wp-json/plugins/v1/plugin/agentrue/blueprint.json) (opens a throwaway WordPress with WooCommerce and Agentrue, takes about a minute to load)
 
@@ -49,7 +50,7 @@ To run this repo directly, copy the folder into `wp-content/plugins/agentrue` an
 
 ## Contributing
 
-Bug reports and pull requests are welcome. If an agent operator you care about signs requests and isn't recognised, open an issue with a link to their key directory.
+Bug reports and pull requests are welcome. You can also write to hello@getagentrue.com. If an agent operator you care about signs requests and isn't recognised, open an issue with a link to their key directory.
 
 The WordPress.org release is the source of truth for versions. Changes land here first and get tagged when they ship.
 
