@@ -294,6 +294,9 @@ class Agentrue_Gate {
 			}
 			// Stable, documented keys other plugins (fraud, analytics, disputes) can read.
 			$host = $c['operator'] ? (string) wp_parse_url( $c['operator'], PHP_URL_HOST ) : '';
+			if ( '' === $host && $c['operator'] && preg_match( '/^[a-z0-9.-]+$/i', $c['operator'] ) ) {
+				$host = strtolower( $c['operator'] ); // Operator given as a bare host.
+			}
 			if ( '' !== $host ) {
 				$order->update_meta_data( '_agentrue_agent_host', $host );
 			}
