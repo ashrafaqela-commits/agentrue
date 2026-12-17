@@ -130,6 +130,8 @@ class Agentrue_Analytics {
 			'revenue_total'  => 0.0,
 			'orders_ai'      => 0,
 			'revenue_ai'     => 0.0,
+			'orders_agent'   => 0,
+			'revenue_agent'  => 0.0,
 			'by_assistant'   => array(),
 			'recent'         => array(),
 			'currency'       => get_woocommerce_currency(),
@@ -145,6 +147,12 @@ class Agentrue_Analytics {
 			}
 			$report['orders_ai']++;
 			$report['revenue_ai'] += $total;
+			// "Placed by a verified agent" (software bought for someone) vs "AI referral" (a person bought).
+			$kind = 'verified' === $order->get_meta( '_agentrue_status' ) ? 'agent' : 'referral';
+			if ( 'agent' === $kind ) {
+				$report['orders_agent']++;
+				$report['revenue_agent'] += $total;
+			}
 			if ( ! isset( $report['by_assistant'][ $name ] ) ) {
 				$report['by_assistant'][ $name ] = array( 'orders' => 0, 'revenue' => 0.0 );
 			}
@@ -156,6 +164,7 @@ class Agentrue_Analytics {
 					'date'      => $order->get_date_created() ? $order->get_date_created()->date_i18n( get_option( 'date_format' ) ) : '',
 					'total'     => $total,
 					'assistant' => $name,
+					'kind'      => $kind,
 				);
 			}
 		}

@@ -25,7 +25,7 @@ class Agentrue_WebBotAuth {
 	const CLOCK_SKEW     = 60;
 	const VISA_JWKS      = 'https://mcp.visa.com/.well-known/jwks';
 	const VISA_OPERATOR  = 'https://mcp.visa.com';
-	const TAP_TAGS       = array( 'agent-browser-auth', 'agent-payer-auth' );
+	const TAP_TAGS       = array( 'agent-browser-auth', 'agent-payer-auth', 'agent-payment-auth' );
 	const TAP_MAX_WINDOW = 480;
 
 	/* ------------------------------------------------------------------ */
@@ -528,7 +528,7 @@ class Agentrue_WebBotAuth {
 		return $value;
 	}
 
-	public static function signature_base( array $parsed, array $req ) {
+	public static function signature_base( array $parsed, array $req, $params_line = null ) {
 		$lines = array();
 		foreach ( $parsed['components'] as $c ) {
 			$v = self::component_value( $c, $req );
@@ -537,8 +537,64 @@ class Agentrue_WebBotAuth {
 			}
 			$lines[] = $c['identifier'] . ': ' . $v;
 		}
-		$lines[] = '"@signature-params": ' . $parsed['raw'];
+		$lines[] = '"@signature-params": ' . ( null === $params_line ? $parsed['raw'] : $params_line );
 		return implode( "\n", $lines );
+	}
+
+	/**
+	 * The Signature-Input member re-serialized in canonical Structured Fields form
+	 * (RFC 9421 section 2.3): single spaces between inner-list items and no spaces
+	 * around ";". Parameter names and values keep the spelling the agent declared.
+	 *
+	 * @param string $raw Member value as received.
+	 * @return string|null Canonical form, or null if it cannot be parsed.
+	 */
+	public static function canonical_signature_params( $raw ) {
+		$raw = trim( (string) $raw );
+		if ( '' === $raw || '(' !== $raw[0] ) {
+			return null;
+		}
+		$close = self::matching_paren( $raw );
+		if ( false === $close ) {
+			return null;
+		}
+		$item_re  = '/("(?:[^"\\\\]|\\\\.)*")((?:\s*;\s*[a-z0-9_\-\.\*]+(?:=(?:"(?:[^"\\\\]|\\\\.)*"|[^\s;"]*))?)*)/i';
+		$param_re = '/;\s*([a-z0-9_\-\.\*]+)(?:\s*=\s*("(?:[^"\\\\]|\\\\.)*"|[^\s;]*))?/i';
+		$items    = array();
+		if ( preg_match_all( $item_re, substr( $raw, 1, $close - 1 ), $m, PREG_SET_ORDER ) ) {
+			foreach ( $m as $c ) {
+				$items[] = $c[1] . self::canonical_param_string( $c[2], $param_re );
+			}
+		}
+		return '(' . implode( ' ', $items ) . ')' . self::canonical_param_string( substr( $raw, $close + 1 ), $param_re );
+	}
+
+	/** Rebuild ";a=1; b=\"x\"" as ";a=1;b=\"x\"". */
+	protected static function canonical_param_string( $params, $param_re ) {
+		$out = '';
+		if ( preg_match_all( $param_re, (string) $params, $m, PREG_SET_ORDER ) ) {
+			foreach ( $m as $p ) {
+				$out .= ';' . $p[1] . ( isset( $p[2] ) && '' !== $p[2] ? '=' . $p[2] : '' );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The @signature-params lines to try. Agents that follow RFC 9421 sign the canonical
+	 * form; Visa's reference agent signs the header text as written ("; " separators).
+	 * Both are accepted so the plugin keeps working while agents move to the RFC form.
+	 *
+	 * @param array $parsed Parsed Signature-Input member.
+	 * @return string[]
+	 */
+	public static function params_line_variants( array $parsed ) {
+		$lines     = array( $parsed['raw'] );
+		$canonical = self::canonical_signature_params( $parsed['raw'] );
+		if ( null !== $canonical && $canonical !== $parsed['raw'] ) {
+			$lines[] = $canonical;
+		}
+		return $lines;
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -706,12 +762,19 @@ class Agentrue_WebBotAuth {
 			return $result;
 		}
 
-		$base = self::signature_base( $parsed, $req );
-		if ( null === $base ) {
-			$result['reason'] = 'a covered component is missing from the request';
-			return $result;
+		$ok = false;
+		foreach ( self::params_line_variants( $parsed ) as $line ) {
+			$base = self::signature_base( $parsed, $req, $line );
+			if ( null === $base ) {
+				$result['reason'] = 'a covered component is missing from the request';
+				return $result;
+			}
+			if ( self::verify_with( 'ed25519', $jwk, $base, $sig ) ) {
+				$ok = true;
+				break;
+			}
 		}
-		if ( ! self::verify_with( 'ed25519', $jwk, $base, $sig ) ) {
+		if ( ! $ok ) {
 			$result['reason'] = 'signature does not match';
 			return $result;
 		}
@@ -737,7 +800,7 @@ class Agentrue_WebBotAuth {
 		$params             = $parsed['params'];
 		$result['scheme']   = 'visa-tap';
 		$result['operator'] = self::VISA_OPERATOR;
-		$result['intent']   = 'agent-payer-auth' === $tag ? 'pay' : 'browse';
+		$result['intent']   = in_array( $tag, array( 'agent-payer-auth', 'agent-payment-auth' ), true ) ? 'pay' : 'browse';
 
 		foreach ( array( 'keyid', 'alg', 'nonce' ) as $p ) {
 			if ( empty( $params[ $p ] ) ) {
@@ -789,10 +852,12 @@ class Agentrue_WebBotAuth {
 		}
 		$ok = false;
 		foreach ( $variants as $v ) {
-			$base = self::signature_base( $parsed, $v );
-			if ( null !== $base && self::verify_with( $alg, $jwk, $base, $sig ) ) {
-				$ok = true;
-				break;
+			foreach ( self::params_line_variants( $parsed ) as $line ) {
+				$base = self::signature_base( $parsed, $v, $line );
+				if ( null !== $base && self::verify_with( $alg, $jwk, $base, $sig ) ) {
+					$ok = true;
+					break 2;
+				}
 			}
 		}
 		if ( ! $ok ) {
@@ -880,12 +945,20 @@ class Agentrue_WebBotAuth {
 	 * @param string $keyid      Key id registered in the key set.
 	 * @param string $tag        agent-browser-auth or agent-payer-auth.
 	 * @param string $nonce      Nonce (random if empty).
+	 * @param bool   $rfc        Sign the RFC 9421 canonical form instead of Visa's reference form.
 	 */
-	public static function sign_tap( array $req, $secret_key, $keyid, $tag, $nonce = '' ) {
+	public static function sign_tap( array $req, $secret_key, $keyid, $tag, $nonce = '', $rfc = false ) {
 		$now   = time();
 		$nonce = '' !== $nonce ? $nonce : self::b64url_encode( random_bytes( 16 ) );
-		$input = '("@authority" "@path"); created=' . $now . '; expires=' . ( $now + 300 ) . '; keyId="' . $keyid . '"; alg="ed25519"; nonce="' . $nonce . '"; tag="' . $tag . '"';
-		$path  = $req['path'] . ( '' !== $req['query'] ? '?' . $req['query'] : '' );
+		if ( $rfc ) {
+			// RFC 9421 form: lowercase keyid, canonical separators, path without the query.
+			$input = '("@authority" "@path");created=' . $now . ';expires=' . ( $now + 300 ) . ';keyid="' . $keyid . '";alg="ed25519";nonce="' . $nonce . '";tag="' . $tag . '"';
+			$path  = $req['path'];
+		} else {
+			// Visa reference agent form.
+			$input = '("@authority" "@path"); created=' . $now . '; expires=' . ( $now + 300 ) . '; keyId="' . $keyid . '"; alg="ed25519"; nonce="' . $nonce . '"; tag="' . $tag . '"';
+			$path  = $req['path'] . ( '' !== $req['query'] ? '?' . $req['query'] : '' );
+		}
 		$base  = '"@authority": ' . strtolower( $req['authority'] ) . "\n" . '"@path": ' . $path . "\n" . '"@signature-params": ' . $input;
 		return array(
 			'signature-input' => 'sig2=' . $input,

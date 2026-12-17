@@ -38,9 +38,35 @@ class Agentrue_Gate {
 
 		// Let verified agents past common CAPTCHA plugins (only verified agents, never impostors).
 		if ( Agentrue_Settings::on( 'skip_captcha_verified' ) ) {
-			add_filter( 'cfturnstile_whitelisted', array( __CLASS__, 'captcha_whitelist' ), 20 );
-			add_filter( 'wkcft_should_validate', array( __CLASS__, 'captcha_should_validate' ), 20, 1 );
+			add_filter( 'cfturnstile_whitelisted', array( __CLASS__, 'captcha_whitelist' ), 20 ); // Simple Cloudflare Turnstile.
+			add_filter( 'wkcft_should_validate', array( __CLASS__, 'captcha_should_validate' ), 20, 1 ); // Turnstile CAPTCHA for WooCommerce.
+			add_filter( 'rcfwc_whitelisted', array( __CLASS__, 'captcha_whitelist' ), 20 ); // reCAPTCHA for WooCommerce.
+			add_filter( 'hcap_whitelist_ip', array( __CLASS__, 'captcha_whitelist_ip' ), 20, 2 ); // hCaptcha for WP.
 		}
+	}
+
+	/**
+	 * CAPTCHA plugins that let verified agents through, keyed by plugin folder.
+	 *
+	 * @return array folder => name
+	 */
+	public static function supported_captcha_plugins() {
+		return array(
+			'simple-cloudflare-turnstile'      => 'Simple Cloudflare Turnstile',
+			'turnstile-captcha-for-woocommerce' => 'Turnstile CAPTCHA for WooCommerce',
+			'recaptcha-woo'                    => 'reCAPTCHA for WooCommerce',
+			'hcaptcha-for-forms-and-more'      => 'hCaptcha for WP',
+		);
+	}
+
+	/**
+	 * hCaptcha for WP: treat verified agents like an allow-listed IP.
+	 *
+	 * @param bool   $allowlisted Current value.
+	 * @param string $ip          Visitor IP.
+	 */
+	public static function captcha_whitelist_ip( $allowlisted, $ip = '' ) {
+		return $allowlisted || self::is_verified_agent();
 	}
 
 	/**
@@ -266,9 +292,34 @@ class Agentrue_Gate {
 			if ( ! empty( $c['scheme'] ) ) {
 				$order->update_meta_data( '_agentrue_scheme', $c['scheme'] );
 			}
+			// Stable, documented keys other plugins (fraud, analytics, disputes) can read.
+			$host = $c['operator'] ? (string) wp_parse_url( $c['operator'], PHP_URL_HOST ) : '';
+			if ( '' !== $host ) {
+				$order->update_meta_data( '_agentrue_agent_host', $host );
+			}
+			if ( ! empty( $c['keyid'] ) ) {
+				$order->update_meta_data( '_agentrue_keyid', substr( (string) $c['keyid'], 0, 200 ) );
+			}
+			if ( ! empty( $c['intent'] ) ) {
+				$order->update_meta_data( '_agentrue_intent', $c['intent'] );
+			}
+			if ( 'verified' === $c['status'] ) {
+				$order->update_meta_data( '_agentrue_verified_at', gmdate( 'c' ) );
+				// Placed by software for someone, not a person referred by an AI answer.
+				$order->update_meta_data( '_agentrue_source', 'agent_placed' );
+				$order->update_meta_data( '_agentrue_assistant', $c['label'] );
+			}
 			$order->add_order_note( self::order_note( $c ) );
 			Agentrue_Stats::record( $c['status'], $c['label'], 'orders' );
 			Agentrue_Stats::record( $c['status'], $c['label'], 'revenue', (float) $order->get_total() );
+
+			/**
+			 * Fires after an order placed by an AI agent (verified or not) has been labelled.
+			 *
+			 * @param WC_Order $order Order.
+			 * @param array    $c     Classification: status, label, operator, keyid, scheme, intent, reason.
+			 */
+			do_action( 'agentrue_order_tagged', $order, $c );
 		}
 	}
 
@@ -414,6 +465,51 @@ class Agentrue_Gate {
 		return $out;
 	}
 
+	/**
+	 * Requests that tried to pass as an AI agent and failed, grouped by who they claimed to be.
+	 *
+	 * @param int $days Days back.
+	 * @return array[] Rows: label, status, count, last, reasons (reason => count).
+	 */
+	public static function impostors( $days = 30 ) {
+		$since = time() - $days * DAY_IN_SECONDS;
+		$rows  = array();
+		foreach ( self::log_entries() as $e ) {
+			if ( $e['t'] < $since || ! in_array( $e['status'], array( 'invalid', 'replayed', 'impostor_ua', 'unknown_operator' ), true ) ) {
+				continue;
+			}
+			$key = $e['status'] . '|' . $e['label'];
+			if ( ! isset( $rows[ $key ] ) ) {
+				$rows[ $key ] = array(
+					'label'   => $e['label'] ? $e['label'] : __( 'Unknown', 'agentrue' ),
+					'status'  => $e['status'],
+					'count'   => 0,
+					'last'    => 0,
+					'blocked' => 0,
+					'reasons' => array(),
+				);
+			}
+			$rows[ $key ]['count']++;
+			$rows[ $key ]['last'] = max( $rows[ $key ]['last'], (int) $e['t'] );
+			if ( ! empty( $e['blocked'] ) ) {
+				$rows[ $key ]['blocked']++;
+			}
+			$r                             = (string) $e['reason'];
+			$rows[ $key ]['reasons'][ $r ] = ( isset( $rows[ $key ]['reasons'][ $r ] ) ? $rows[ $key ]['reasons'][ $r ] : 0 ) + 1;
+		}
+		foreach ( $rows as &$row ) {
+			arsort( $row['reasons'] );
+		}
+		unset( $row );
+		usort(
+			$rows,
+			function ( $a, $b ) {
+				return $b['count'] - $a['count'];
+			}
+		);
+		return $rows;
+	}
+
 	/* ------------------------------------------------------------------ */
 	/* Self-test                                                           */
 	/* ------------------------------------------------------------------ */
@@ -462,15 +558,19 @@ class Agentrue_Gate {
 		$tap['headers'] = Agentrue_WebBotAuth::sign_tap( $tap, $secret, $kid, 'agent-payer-auth' );
 		$tap_first      = Agentrue_WebBotAuth::verify( $tap );
 		$tap_again      = Agentrue_WebBotAuth::verify( $tap );
+		// The RFC 9421 form (lowercase keyid, canonical separators) must verify too.
+		$tap_rfc            = $tap;
+		$tap_rfc['headers'] = Agentrue_WebBotAuth::sign_tap( $tap, $secret, $kid, 'agent-payer-auth', '', true );
+		$tap_rfc_res        = Agentrue_WebBotAuth::verify( $tap_rfc );
 		remove_filter( 'agentrue_pre_tap_keys', $tap_filter );
 
-		$ok = 'verified' === $good['status'] && 'invalid' === $bad_res['status'] && 'verified' === $tap_first['status'] && 'replayed' === $tap_again['status'];
+		$ok = 'verified' === $good['status'] && 'invalid' === $bad_res['status'] && 'verified' === $tap_first['status'] && 'replayed' === $tap_again['status'] && 'verified' === $tap_rfc_res['status'];
 		return array(
 			'ok'      => $ok,
 			'message' => $ok
-				? __( 'Self-test passed: signed agent requests were verified, a tampered request was rejected, and a re-sent payment request was caught as a replay.', 'agentrue' )
-				/* translators: 1 good status 2 bad status 3 TAP status 4 replay status */
-				: sprintf( __( 'Self-test failed (signed: %1$s, tampered: %2$s, Visa agent: %3$s, replay: %4$s).', 'agentrue' ), $good['status'], $bad_res['status'], $tap_first['status'], $tap_again['status'] ),
+				? __( 'Self-test passed: signed agent requests were verified in both the Visa reference format and the RFC 9421 format, a tampered request was rejected, and a re-sent payment request was caught as a replay.', 'agentrue' )
+				/* translators: 1 good status 2 bad status 3 TAP status 4 replay status 5 RFC format status */
+				: sprintf( __( 'Self-test failed (signed: %1$s, tampered: %2$s, Visa agent: %3$s, replay: %4$s, RFC 9421 format: %5$s).', 'agentrue' ), $good['status'], $bad_res['status'], $tap_first['status'], $tap_again['status'], $tap_rfc_res['status'] ),
 		);
 	}
 }

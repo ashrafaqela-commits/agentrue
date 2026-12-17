@@ -142,6 +142,7 @@ class Agentrue_Admin {
 		}
 
 		self::render_funnel();
+		self::render_impostors();
 
 		echo '<div class="as-card as-wide"><h3>' . esc_html__( 'Recent agent requests', 'agentrue' ) . '</h3>';
 		$log = array_slice( Agentrue_Gate::log_entries(), 0, 50 );
@@ -171,8 +172,35 @@ class Agentrue_Admin {
 		echo '<li>' . esc_html__( 'Agentrue fetches the public key from the operator\'s directory (or Visa\'s key set) and checks the signature on your own server. No third-party service sees your traffic.', 'agentrue' ) . '</li>';
 		echo '<li>' . esc_html__( 'Each signed request that changes something, like adding to cart or paying, can be used only once. A captured request sent again is caught as a replay.', 'agentrue' ) . '</li>';
 		echo '<li>' . esc_html__( 'Orders are labelled Verified agent, Forged signature, Replayed request or Unsigned impostor, so you can fulfil real agent orders with confidence.', 'agentrue' ) . '</li>';
-		echo '<li>' . esc_html__( 'Verified agents skip Simple Cloudflare Turnstile and Turnstile CAPTCHA for WooCommerce automatically. Developers can call agentrue_is_verified_agent() to do the same for other challenges.', 'agentrue' ) . '</li>';
+		echo '<li>' . esc_html__( 'Verified agents skip Simple Cloudflare Turnstile, Turnstile CAPTCHA for WooCommerce, reCAPTCHA for WooCommerce and hCaptcha for WP automatically. Impostors still get the challenge. Developers can call agentrue_is_verified_agent() to do the same for other challenges.', 'agentrue' ) . '</li>';
 		echo '</ol></div>';
+		echo '</div>';
+	}
+
+	/** Who tried to pass as an AI agent and failed, in the last 30 days. */
+	protected static function render_impostors() {
+		$rows = Agentrue_Gate::impostors( 30 );
+		echo '<div class="as-card as-wide"><h3>' . esc_html__( 'Who tried to pass as an agent · 30 days', 'agentrue' ) . '</h3>';
+		if ( empty( $rows ) ) {
+			echo '<p class="as-muted">' . esc_html__( 'Nobody so far. When a scraper calls itself ChatGPT without a valid signature, or a signed request is forged or replayed, it is listed here.', 'agentrue' ) . '</p></div>';
+			return;
+		}
+		echo '<table class="widefat striped"><thead><tr><th>' . esc_html__( 'Claimed to be', 'agentrue' ) . '</th><th>' . esc_html__( 'What went wrong', 'agentrue' ) . '</th><th>' . esc_html__( 'Requests', 'agentrue' ) . '</th><th>' . esc_html__( 'Blocked', 'agentrue' ) . '</th><th>' . esc_html__( 'Last seen', 'agentrue' ) . '</th><th>' . esc_html__( 'Most common reason', 'agentrue' ) . '</th></tr></thead><tbody>';
+		foreach ( array_slice( $rows, 0, 20 ) as $r ) {
+			printf(
+				'<tr><td>%s</td><td>%s</td><td>%d</td><td>%d</td><td>%s</td><td>%s</td></tr>',
+				esc_html( $r['label'] ),
+				self::badge( $r['status'] ), // phpcs:ignore WordPress.Security.EscapeOutput
+				(int) $r['count'],
+				(int) $r['blocked'],
+				esc_html( sprintf( /* translators: %s time */ __( '%s ago', 'agentrue' ), human_time_diff( $r['last'] ) ) ),
+				esc_html( (string) key( $r['reasons'] ) )
+			);
+		}
+		echo '</tbody></table>';
+		if ( 'enforce' !== Agentrue_Settings::get( 'mode' ) ) {
+			echo '<p class="as-muted">' . esc_html__( 'You are in Monitor mode, so these were logged but not blocked. Switch to Enforce in Settings to block forged and replayed requests.', 'agentrue' ) . '</p>';
+		}
 		echo '</div>';
 	}
 
@@ -259,6 +287,21 @@ class Agentrue_Admin {
 		echo '<p>' . self::badge( $status ) . '</p>'; // phpcs:ignore WordPress.Security.EscapeOutput
 		if ( 'human' !== $status ) {
 			echo '<p><strong>' . esc_html( $order->get_meta( '_agentrue_label' ) ) . '</strong><br>' . esc_html( $order->get_meta( '_agentrue_reason' ) ) . '</p>';
+			$rows = array(
+				__( 'Agent host', 'agentrue' )  => $order->get_meta( '_agentrue_agent_host' ),
+				__( 'Key id', 'agentrue' )      => $order->get_meta( '_agentrue_keyid' ),
+				__( 'Verified at', 'agentrue' ) => $order->get_meta( '_agentrue_verified_at' ),
+			);
+			echo '<p class="as-muted">';
+			foreach ( $rows as $k => $v ) {
+				if ( '' !== (string) $v ) {
+					echo esc_html( $k ) . ': <code>' . esc_html( $v ) . '</code><br>';
+				}
+			}
+			echo '</p>';
+		} elseif ( 'ai_referral' === $order->get_meta( '_agentrue_source' ) ) {
+			/* translators: %s assistant name */
+			echo '<p>' . esc_html( sprintf( __( 'A person who came from %s placed this order. It was not placed by an agent.', 'agentrue' ), $order->get_meta( '_agentrue_assistant' ) ) ) . '</p>';
 		}
 	}
 
@@ -336,8 +379,18 @@ class Agentrue_Admin {
 
 		echo '<div class="as-card"><h3>' . esc_html__( 'Store setup', 'agentrue' ) . '</h3><ul class="as-checks">';
 		foreach ( Agentrue_Scanner::store_checks() as $key => $def ) {
+			if ( ! isset( $scan['store']['results'][ $key ] ) ) {
+				continue; // Check added after this scan ran; it appears after the next scan.
+			}
 			$ok = ! empty( $scan['store']['results'][ $key ] );
 			printf( '<li class="%s">%s</li>', $ok ? 'ok' : 'bad', esc_html( $def[0] ) );
+		}
+		if ( ! empty( $scan['store']['search_info']['examples'] ) ) {
+			echo '<p class="as-muted">' . esc_html__( 'Search test, the way an agent types it:', 'agentrue' ) . '<br>';
+			foreach ( $scan['store']['search_info']['examples'] as $q => $found ) {
+				echo ( $found ? '&#10003; ' : '&#10007; ' ) . '<code>' . esc_html( $q ) . '</code><br>';
+			}
+			echo '</p>';
 		}
 		echo '</ul>';
 		if ( ! empty( $scan['store']['blocked_bots'] ) ) {
@@ -420,6 +473,16 @@ class Agentrue_Admin {
 		echo '<div class="as-card as-stat"><small>' . esc_html__( 'AI-driven revenue (90 days)', 'agentrue' ) . '</small><strong>' . wp_kses_post( wc_price( $r['revenue_ai'], array( 'currency' => $cur ) ) ) . '</strong></div>';
 		echo '<div class="as-card as-stat"><small>' . esc_html__( 'AI-driven orders', 'agentrue' ) . '</small><strong>' . esc_html( $r['orders_ai'] ) . '</strong></div>';
 		echo '<div class="as-card as-stat"><small>' . esc_html__( 'Share of revenue', 'agentrue' ) . '</small><strong>' . esc_html( $pct ) . '%</strong></div>';
+		echo '<div class="as-card as-wide"><p>';
+		printf(
+			/* translators: 1 orders placed by agents 2 their revenue 3 referral orders 4 their revenue */
+			esc_html__( 'Placed by a verified agent (software bought for someone): %1$d orders, %2$s. Referred by an AI answer (a person clicked through and bought): %3$d orders, %4$s.', 'agentrue' ),
+			(int) $r['orders_agent'],
+			wp_kses_post( wc_price( $r['revenue_agent'], array( 'currency' => $cur ) ) ),
+			(int) ( $r['orders_ai'] - $r['orders_agent'] ),
+			wp_kses_post( wc_price( $r['revenue_ai'] - $r['revenue_agent'], array( 'currency' => $cur ) ) )
+		);
+		echo '</p><p class="as-muted">' . esc_html__( 'The two are kept apart because they mean different things for fraud review, refunds and disputes.', 'agentrue' ) . '</p></div>';
 
 		echo '<div class="as-card as-wide"><h3>' . esc_html__( 'By assistant', 'agentrue' ) . '</h3>';
 		if ( empty( $r['by_assistant'] ) ) {
@@ -434,11 +497,12 @@ class Agentrue_Admin {
 			foreach ( $r['recent'] as $o ) {
 				$order = wc_get_order( $o['id'] );
 				printf(
-					'<tr><td><a href="%s">#%d</a></td><td>%s</td><td>%s</td><td>%s</td></tr>',
+					'<tr><td><a href="%s">#%d</a></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>',
 					esc_url( $order ? $order->get_edit_order_url() : '#' ),
 					(int) $o['id'],
 					esc_html( $o['date'] ),
 					esc_html( $o['assistant'] ),
+					'agent' === $o['kind'] ? esc_html__( 'Placed by agent', 'agentrue' ) : esc_html__( 'AI referral', 'agentrue' ),
 					wp_kses_post( wc_price( $o['total'], array( 'currency' => $cur ) ) )
 				);
 			}

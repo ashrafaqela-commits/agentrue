@@ -190,7 +190,8 @@ class Agentrue_Scanner {
 			'store_live'     => array( __( 'Store is live (not in "Coming soon" mode)', 'agentrue' ), 3 ),
 			'https'          => array( __( 'Store served over HTTPS', 'agentrue' ), 3 ),
 			'guest_checkout' => array( __( 'Guest checkout enabled (agents cannot create accounts)', 'agentrue' ), 3 ),
-			'no_captcha'     => array( __( 'No CAPTCHA plugin blocking automated checkout', 'agentrue' ), 2 ),
+			'no_captcha'     => array( __( 'CAPTCHA does not stop verified agents at checkout', 'agentrue' ), 2 ),
+			'search'         => array( __( 'Store search understands shopper-style queries', 'agentrue' ), 2 ),
 			'bots_allowed'   => array( __( 'AI shopping bots allowed in robots.txt', 'agentrue' ), 3 ),
 			'feed'           => array( __( 'Agent-ready product feed published', 'agentrue' ), 3 ),
 			'llms_txt'       => array( __( 'llms.txt published', 'agentrue' ), 1 ),
@@ -198,6 +199,112 @@ class Agentrue_Scanner {
 			'shipping'       => array( __( 'Shipping zones configured', 'agentrue' ), 2 ),
 			'store_address'  => array( __( 'Store address set', 'agentrue' ), 1 ),
 		);
+	}
+
+	/**
+	 * How active CAPTCHA plugins treat verified agents.
+	 *
+	 * @return array { state: none|handled|skip_off|unsupported, unsupported: string[] }
+	 */
+	public static function captcha_status() {
+		$found = self::captcha_plugins();
+		if ( empty( $found ) ) {
+			return array( 'state' => 'none', 'unsupported' => array() );
+		}
+		$supported   = Agentrue_Gate::supported_captcha_plugins();
+		$unsupported = array();
+		foreach ( $found as $plugin ) {
+			$folder = strtok( (string) $plugin, '/' );
+			if ( ! isset( $supported[ $folder ] ) ) {
+				$unsupported[] = $folder;
+			}
+		}
+		if ( $unsupported ) {
+			return array( 'state' => 'unsupported', 'unsupported' => $unsupported );
+		}
+		if ( ! Agentrue_Settings::on( 'skip_captcha_verified' ) ) {
+			return array( 'state' => 'skip_off', 'unsupported' => array() );
+		}
+		return array( 'state' => 'handled', 'unsupported' => array() );
+	}
+
+	/**
+	 * Try the store's own search the way a shopping agent uses it.
+	 *
+	 * Agents type a description ("waterproof boots footwear under 150") rather than a product name.
+	 * Default WordPress search requires every word to appear in the product, so these often return
+	 * nothing. For a few products we search for the exact name and for a shopper-style phrase, through
+	 * the public search page so any search plugin the store uses is included.
+	 *
+	 * @return array { tested, exact_found, natural_found, examples: [ query => found ] }
+	 */
+	public static function search_check() {
+		$out = array( 'tested' => 0, 'exact_found' => 0, 'natural_found' => 0, 'examples' => array() );
+		if ( ! function_exists( 'wc_get_products' ) ) {
+			return $out;
+		}
+		$products = wc_get_products( array( 'status' => 'publish', 'limit' => 3, 'orderby' => 'date', 'order' => 'DESC', 'visibility' => 'search' ) );
+		foreach ( $products as $product ) {
+			$name = trim( wp_strip_all_tags( $product->get_name() ) );
+			if ( '' === $name ) {
+				continue;
+			}
+			$words = array_values( array_filter( preg_split( '/[^\p{L}\p{N}]+/u', function_exists( 'mb_strtolower' ) ? mb_strtolower( $name ) : strtolower( $name ) ), function ( $w ) {
+				return strlen( $w ) > 2;
+			} ) );
+			$cats  = $product->get_category_ids();
+			$cat   = $cats ? get_term( (int) $cats[0], 'product_cat' ) : null;
+			$price = (float) $product->get_price();
+			$parts = array_slice( $words, 0, 2 );
+			if ( $cat && ! is_wp_error( $cat ) ) {
+				$parts[] = function_exists( 'mb_strtolower' ) ? mb_strtolower( $cat->name ) : strtolower( $cat->name );
+			}
+			$parts[] = $price > 0 ? 'under ' . (int) ceil( $price * 1.2 ) : 'for a gift';
+			$natural = implode( ' ', $parts );
+
+			$out['tested']++;
+			$exact = self::search_finds( $name, $product );
+			$found = self::search_finds( $natural, $product );
+			$out['exact_found']   += $exact ? 1 : 0;
+			$out['natural_found'] += $found ? 1 : 0;
+			$out['examples'][ $natural ] = $found;
+		}
+		return $out;
+	}
+
+	/**
+	 * Does a storefront search for $query list $product? Uses a loopback request to the public
+	 * search page, and falls back to WP_Query if the site cannot request itself.
+	 *
+	 * @param string     $query   Search phrase.
+	 * @param WC_Product $product Product expected in the results.
+	 */
+	protected static function search_finds( $query, $product ) {
+		$url = add_query_arg( array( 's' => $query, 'post_type' => 'product' ), home_url( '/' ) );
+		$res = wp_remote_get(
+			$url,
+			array(
+				'timeout'   => 10,
+				'sslverify' => apply_filters( 'https_local_ssl_verify', false ),
+				'headers'   => array( 'Cache-Control' => 'no-cache' ),
+			)
+		);
+		if ( ! is_wp_error( $res ) && 200 === (int) wp_remote_retrieve_response_code( $res ) ) {
+			$body = (string) wp_remote_retrieve_body( $res );
+			// The product link in the results, or the product page itself (WooCommerce redirects a single result).
+			return false !== strpos( $body, (string) $product->get_permalink() ) || false !== strpos( $body, 'postid-' . $product->get_id() );
+		}
+		$q = new WP_Query(
+			array(
+				's'              => $query,
+				'post_type'      => 'product',
+				'post_status'    => 'publish',
+				'posts_per_page' => 20,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+			)
+		);
+		return in_array( $product->get_id(), array_map( 'intval', $q->posts ), true );
 	}
 
 	public static function captcha_plugins() {
@@ -300,12 +407,15 @@ class Agentrue_Scanner {
 
 		$zones = class_exists( 'WC_Shipping_Zones' ) ? WC_Shipping_Zones::get_zones() : array();
 		$rr    = (int) get_option( 'woocommerce_refund_returns_page_id' );
+		$captcha = self::captcha_status();
+		$search  = self::search_check();
 
 		$res = array(
 			'store_live'     => 'yes' !== get_option( 'woocommerce_coming_soon' ),
 			'https'          => 0 === strpos( home_url(), 'https://' ),
 			'guest_checkout' => 'yes' === get_option( 'woocommerce_enable_guest_checkout' ),
-			'no_captcha'     => empty( self::captcha_plugins() ),
+			'no_captcha'     => in_array( $captcha['state'], array( 'none', 'handled' ), true ),
+			'search'         => 0 === $search['tested'] || $search['natural_found'] * 2 >= $search['tested'],
 			'bots_allowed'   => empty( self::blocked_bots() ),
 			'feed'           => Agentrue_Settings::on( 'feed_enabled' ),
 			'llms_txt'       => Agentrue_Settings::on( 'llms_txt_enabled' ),
@@ -328,12 +438,40 @@ class Agentrue_Scanner {
 			'results'      => $res,
 			'blocked_bots' => self::blocked_bots(),
 			'captcha'      => self::captcha_plugins(),
+			'captcha_info' => $captcha,
+			'search_info'  => $search,
 		);
 	}
 
 	/* ------------------------------------------------------------------ */
 	/* Fix list                                                            */
 	/* ------------------------------------------------------------------ */
+
+	protected static function captcha_help( array $info ) {
+		if ( 'skip_off' === $info['state'] ) {
+			return __( 'Your CAPTCHA plugin works with Agentrue, but "Let verified agents skip CAPTCHA" is off. Turn it on in Agentrue settings: real agents get through, impostors still see the challenge.', 'agentrue' );
+		}
+		$names = implode( ', ', Agentrue_Gate::supported_captcha_plugins() );
+		/* translators: 1 unsupported plugin folders 2 supported plugin names */
+		return sprintf( __( 'This CAPTCHA plugin (%1$s) has no way for Agentrue to let verified agents through, so real agents stop at checkout. Switch to one that does (%2$s), or ask its developer to call agentrue_is_verified_agent().', 'agentrue' ), implode( ', ', $info['unsupported'] ), $names );
+	}
+
+	protected static function search_help( array $info ) {
+		$miss = array();
+		if ( ! empty( $info['examples'] ) ) {
+			foreach ( $info['examples'] as $q => $found ) {
+				if ( ! $found ) {
+					$miss[] = '"' . $q . '"';
+				}
+			}
+		}
+		$text = __( 'Shopping agents search with a description, not a product name. Your store search needs every word to appear in the product, so these come back empty. A search plugin that ranks by relevance instead of requiring every word fixes this.', 'agentrue' );
+		if ( $miss ) {
+			/* translators: %s example queries */
+			$text .= ' ' . sprintf( __( 'Searches that found nothing: %s.', 'agentrue' ), implode( ', ', array_slice( $miss, 0, 3 ) ) );
+		}
+		return $text;
+	}
 
 	public static function build_fixes( $catalog, $store ) {
 		$fixes = array();
@@ -343,7 +481,8 @@ class Agentrue_Scanner {
 			'store_live'     => __( 'Your store is in "Coming soon" mode, so agents only see a placeholder page. Launch it in WooCommerce → Settings → Site visibility.', 'agentrue' ),
 			'https'          => __( 'Install an SSL certificate (most hosts offer free Let\'s Encrypt) and update your site URL to https.', 'agentrue' ),
 			'guest_checkout' => __( 'WooCommerce → Settings → Accounts & Privacy → enable "Allow customers to place orders without an account".', 'agentrue' ),
-			'no_captcha'     => __( 'CAPTCHA blocks agent checkout. Keep it on login/registration but remove it from checkout, or exclude Agentrue endpoints.', 'agentrue' ),
+			'no_captcha'     => self::captcha_help( isset( $store['captcha_info'] ) ? $store['captcha_info'] : array( 'state' => 'unsupported', 'unsupported' => array() ) ),
+			'search'         => self::search_help( isset( $store['search_info'] ) ? $store['search_info'] : array() ),
 			'bots_allowed'   => __( 'Your robots.txt blocks AI shopping bots. Turn on "Allow AI shopping bots" in Agentrue settings, or edit your physical robots.txt file.', 'agentrue' ),
 			'feed'           => __( 'Enable the agent product feed in Agentrue settings.', 'agentrue' ),
 			'llms_txt'       => __( 'Enable llms.txt in Agentrue settings.', 'agentrue' ),

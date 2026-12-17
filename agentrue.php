@@ -3,7 +3,7 @@
  * Plugin Name:       Agentrue – Verified AI Agents for WooCommerce
  * Description:       Verify AI shopping agents on your own server with Web Bot Auth and the Visa Trusted Agent Protocol. Label every order, catch forged and replayed requests, let verified agents past CAPTCHA, and see where agents drop off.
  * Plugin URI:        https://getagentrue.com/
- * Version:           0.2.2
+ * Version:           0.3.0
  * Requires at least: 6.5
  * Requires PHP:      7.4
  * Author:            Ashraf Aqela
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'AGENTRUE_VERSION', '0.2.2' );
+define( 'AGENTRUE_VERSION', '0.3.0' );
 define( 'AGENTRUE_FILE', __FILE__ );
 define( 'AGENTRUE_DIR', plugin_dir_path( __FILE__ ) );
 define( 'AGENTRUE_URL', plugin_dir_url( __FILE__ ) );
